@@ -1,73 +1,84 @@
-# Import FastAPI and required classes
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 import json
-# Create FastAPI app instance
-app = FastAPI()
+from sqlalchemy.orm import Session
+from database import SessionLocal,Base, engine
 
-# Mount 'static' folder at URL path '/static'
+
+from repositories.chat_messages import ChatRepository
+from schemas.chat_messages import ChatMessageCreate
+
+
+# ---------------------------------------------------
+# FastAPI App & Static Files
+# ---------------------------------------------------
+app = FastAPI()
+Base.metadata.create_all(bind=engine)
 app.mount("/templates", StaticFiles(directory="templates"), name="templates")
 
 
-# HTTP route: when user opens http://localhost:8000/
 @app.get("/")
 async def get_homepage():
-    # Return our external HTML file
     return FileResponse("templates/index.html")
 
 
-# ------------------ WebSocket Chat with Usernames ------------------ #
+# ---------------------------------------------------
+# Connection Manager (Better, Scalable Handling)
+# ---------------------------------------------------
+class ConnectionManager:
+    def __init__(self):
+        self.active_connections: dict[WebSocket, str] = {}
 
-# Dictionary to store active clients
-# key   = WebSocket connection object
-# value = username (string)
-active_connections: dict[WebSocket, str] = {}
+    async def connect(self, websocket: WebSocket, username: str):
+        await websocket.accept()
+        self.active_connections[websocket] = username
+        print(f"Client connected: {username}")
 
+    def disconnect(self, websocket: WebSocket):
+        if websocket in self.active_connections:
+            username = self.active_connections[websocket]
+            del self.active_connections[websocket]
+            print(f"Client disconnected: {username}")
 
-async def connect(websocket: WebSocket, username: str):
-    """
-    Accept a new WebSocket connection and store its username.
-    """
-    await websocket.accept()                 # Accept the handshake
-    active_connections[websocket] = username  # Save connection + username
+    async def broadcast(self, message: dict):
+        text_data = json.dumps(message)
+        remove_list = []
 
+        for connection in self.active_connections:
+            try:
+                await connection.send_text(text_data)
+            except Exception:
+                remove_list.append(connection)
 
-async def disconnect(websocket: WebSocket):
-    """
-    Remove a WebSocket connection when client disconnects.
-    """
-    # remove that client from active_connections if it exists
-    if websocket in active_connections:
-        del active_connections[websocket]
-
-
-async def broadcast(message: dict):
-    text_message = json.dumps(message)
-    remove_list = []
-
-    for connection in active_connections:
-        try:
-            await connection.send_text(text_message)
-        except:
-            remove_list.append(connection)
-
-    # Remove bad connections
-    for conn in remove_list:
-        active_connections.remove(conn)
+        # Remove dead connections safely
+        for conn in remove_list:
+            self.disconnect(conn)
 
 
+manager = ConnectionManager()
 
+
+# ---------------------------------------------------
+# WebSocket Chat Endpoint
+# ---------------------------------------------------
 @app.websocket("/ws/chat")
-async def chat(websocket: WebSocket):
+async def websocket_chat(websocket: WebSocket):
+
+    # Extract username from query param
     username = websocket.query_params.get("username")
     if not username:
         await websocket.close()
         return
 
-    await connect(websocket, username)
+    # DB session for this WebSocket client
+    db: Session = SessionLocal()
 
-    await broadcast({
+    # Connect user
+    await manager.connect(websocket, username)
+
+    # Announce joining
+    await manager.broadcast({
         "type": "message",
         "username": "SYSTEM",
         "text": f"🟢 {username} joined"
@@ -78,24 +89,46 @@ async def chat(websocket: WebSocket):
             data = await websocket.receive_text()
             data = json.loads(data)
 
-            # User sending a new message
+            # --------------------------
+            # Incoming Chat Message
+            # --------------------------
             if data["type"] == "message":
-                await broadcast({
+                msg_text = data["text"]
+
+                # Save message in DB
+                saved = ChatRepository.create(
+                    db,
+                    ChatMessageCreate(username=username, message=msg_text)
+                )
+
+                # Broadcast message with DB ID
+                await manager.broadcast({
                     "type": "message",
+                    "id": saved.id,         # DB message ID
                     "username": username,
-                    "text": data["text"]
+                    "text": msg_text,
+                    "timestamp": str(saved.timestamp)
                 })
 
-            # User deleting a message
+            # --------------------------
+            # Delete Message Event
+            # --------------------------
             if data["type"] == "delete":
-                await broadcast({
+                await manager.broadcast({
                     "type": "delete",
                     "msg_id": data["msg_id"]
                 })
 
     except WebSocketDisconnect:
-        await disconnect(websocket)
-        await broadcast({
+        pass
+
+    finally:
+        # Disconnect & close DB
+        manager.disconnect(websocket)
+        db.close()
+
+        # Notify others
+        await manager.broadcast({
             "type": "message",
             "username": "SYSTEM",
             "text": f"🔴 {username} left"
