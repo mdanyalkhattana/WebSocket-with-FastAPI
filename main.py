@@ -65,17 +65,38 @@ manager = ConnectionManager()
 @app.websocket("/ws/chat")
 async def websocket_chat(websocket: WebSocket):
 
-    # Extract username from query param
     username = websocket.query_params.get("username")
     if not username:
         await websocket.close()
         return
 
-    # DB session for this WebSocket client
     db: Session = SessionLocal()
 
     # Connect user
     await manager.connect(websocket, username)
+
+    # ---------------------------------------------
+    # 1. Load last 50 chat messages from DB
+    # ---------------------------------------------
+    history = ChatRepository.get_last_messages(db, limit=50)
+
+    # Convert ORM objects to JSON-serializable dicts
+    history_payload = [
+        {
+            "type": "history",
+            "id": msg.id,
+            "username": msg.username,
+            "text": msg.message,
+            "timestamp": str(msg.timestamp),
+        }
+        for msg in reversed(history)   # reversed = oldest → newest order
+    ]
+
+    # Send history ONLY to this user
+    await websocket.send_text(json.dumps({
+        "type": "chat_history",
+        "messages": history_payload
+    }))
 
     # Announce joining
     await manager.broadcast({
@@ -89,30 +110,23 @@ async def websocket_chat(websocket: WebSocket):
             data = await websocket.receive_text()
             data = json.loads(data)
 
-            # --------------------------
-            # Incoming Chat Message
-            # --------------------------
+            # New message
             if data["type"] == "message":
                 msg_text = data["text"]
 
-                # Save message in DB
                 saved = ChatRepository.create(
-                    db,
-                    ChatMessageCreate(username=username, message=msg_text)
+                    db, ChatMessageCreate(username=username, message=msg_text)
                 )
 
-                # Broadcast message with DB ID
                 await manager.broadcast({
                     "type": "message",
-                    "id": saved.id,         # DB message ID
+                    "id": saved.id,
                     "username": username,
                     "text": msg_text,
                     "timestamp": str(saved.timestamp)
                 })
 
-            # --------------------------
-            # Delete Message Event
-            # --------------------------
+            # Delete event
             if data["type"] == "delete":
                 await manager.broadcast({
                     "type": "delete",
@@ -123,11 +137,9 @@ async def websocket_chat(websocket: WebSocket):
         pass
 
     finally:
-        # Disconnect & close DB
         manager.disconnect(websocket)
         db.close()
 
-        # Notify others
         await manager.broadcast({
             "type": "message",
             "username": "SYSTEM",
