@@ -1,0 +1,201 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>Chat UI</title>
+    <style>
+        body {
+            font-family: Arial, sans-serif;
+            background:#f1f1f1;
+            margin:0;
+            padding:0;
+        }
+
+        /* MAIN CHAT CONTAINER */
+        #chatContainer {
+            width: 100%;
+            max-width: 600px;
+            margin: auto;
+            background: white;
+            height: 100vh;
+            display: flex;
+            flex-direction: column;
+            border-left: 1px solid #ddd;
+            border-right: 1px solid #ddd;
+        }
+
+        /* MESSAGES SCROLL AREA */
+        #messages {
+            list-style: none;
+            padding: 10px;
+            margin: 0;
+            height: 80vh;
+            overflow-y: auto;
+        }
+
+        /* MESSAGE BUBBLES */
+        .msg {
+            max-width: 70%;
+            padding: 10px 15px;
+            margin-bottom: 10px;
+            border-radius: 10px;
+            position: relative;
+            word-wrap: break-word;
+        }
+
+        .me {
+            background: #d1ffd1;
+            align-self: flex-end;
+            border-bottom-right-radius: 0;
+        }
+
+        .other {
+            background: #e1e1e1;
+            align-self: flex-start;
+            border-bottom-left-radius: 0;
+        }
+
+        /* DELETE BUTTON */
+        .deleteBtn {
+            font-size: 10px;
+            color: red;
+            position: absolute;
+            bottom: -5px;
+            right: -5px;
+            cursor: pointer;
+        }
+
+        /* INPUT SECTION */
+        #inputBar {
+            display: flex;
+            padding: 10px;
+            gap: 10px;
+            border-top: 1px solid #ddd;
+            background: #fafafa;
+        }
+
+        #msgInput {
+            flex: 1;
+            padding: 10px;
+        }
+
+        #sendBtn {
+            padding: 10px 15px;
+            cursor: pointer;
+        }
+
+        #disconnectBtn {
+            padding: 10px 15px;
+            background: red;
+            color: white;
+            border: none;
+            cursor: pointer;
+        }
+
+        /* LOGIN SECTION */
+        #loginSection {
+            text-align: center;
+            margin-top: 150px;
+        }
+    </style>
+</head>
+<body>
+
+<div id="loginSection">
+    <h2>Join Chat</h2>
+    <input id="usernameInput" placeholder="Enter your username">
+    <button onclick="joinChat()">Join</button>
+</div>
+
+<div id="chatContainer" style="display:none;">
+    <ul id="messages"></ul>
+
+    <div id="inputBar">
+        <input id="msgInput" placeholder="Type a message...">
+        <button id="sendBtn" onclick="sendMessage()">Send</button>
+        <button id="disconnectBtn" onclick="disconnect()">Disconnect</button>
+    </div>
+</div>
+
+<script>
+    let socket = null;
+    let username = null;
+
+    function joinChat() {
+        username = document.getElementById("usernameInput").value.trim();
+        if (!username) return alert("Username required!");
+
+        socket = new WebSocket("ws://localhost:8000/ws/chat?username=" + username);
+
+        socket.onopen = () => {
+            document.getElementById("loginSection").style.display = "none";
+            document.getElementById("chatContainer").style.display = "flex";
+        };
+
+        socket.onmessage = (event) => {
+            const data = JSON.parse(event.data);
+
+            if (data.type === "message") {
+                addMessage(data.username, data.text);
+            }
+
+            if (data.type === "delete") {
+                const msgElement = document.getElementById(data.msg_id);
+                if (msgElement) msgElement.remove();
+            }
+        };
+    }
+
+    function addMessage(sender, text) {
+        const msgId = "msg_" + Date.now();
+
+        const li = document.createElement("li");
+        li.classList.add("msg");
+        li.id = msgId;
+
+        // If message sent by me
+        if (sender === username) {
+            li.classList.add("me");
+        } else {
+            li.classList.add("other");
+        }
+
+        li.innerHTML = `
+            <strong>${sender}:</strong> ${text}
+            ${sender === username ? `<span class="deleteBtn" onclick="deleteMessage('${msgId}')">❌</span>` : ""}
+        `;
+
+        document.getElementById("messages").appendChild(li);
+
+        // Auto scroll bottom
+        const msgBox = document.getElementById("messages");
+        msgBox.scrollTop = msgBox.scrollHeight;
+    }
+
+    function sendMessage() {
+        const input = document.getElementById("msgInput");
+        if (!input.value.trim()) return;
+
+        socket.send(JSON.stringify({
+            type: "message",
+            text: input.value
+        }));
+
+        input.value = "";
+    }
+
+    function deleteMessage(id) {
+        socket.send(JSON.stringify({
+            type: "delete",
+            msg_id: id
+        }));
+    }
+
+    function disconnect() {
+        socket.close();
+        alert("Connection Ended!");
+        location.reload();
+    }
+</script>
+
+</body>
+</html>
